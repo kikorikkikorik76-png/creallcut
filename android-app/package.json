@@ -1,0 +1,20 @@
+{
+  "name": "creallcut-android",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Android-обёртка (APK) для creallcut на Capacitor",
+  "scripts": {
+    "prepare-web": "node scripts/prepare-web.mjs",
+    "add-android": "cap add android",
+    "icons": "python3 ../scripts/android-icons.py",
+    "sync": "npm run prepare-web && cap sync android",
+    "apk": "cd android && ./gradlew assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.4.0",
+    "@capacitor/core": "^7.4.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.4.0"
+  }
+}

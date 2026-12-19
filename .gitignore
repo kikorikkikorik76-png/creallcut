@@ -1,0 +1,14 @@
+node_modules/
+.env
+.env.*
+!.env.example
+backend/data/
+data/
+android-app/android/
+android-app/www/
+*.apk
+*.aab
+*.keystore
+*.jks
+.DS_Store
+*.log

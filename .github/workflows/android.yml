@@ -1,0 +1,58 @@
+name: Сборка APK
+
+on:
+  push:
+    branches: [main]
+    paths: ['frontend/**', 'android-app/**', 'scripts/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: android-app/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+      - name: Зависимости Capacitor
+        working-directory: android-app
+        run: npm ci
+      - name: Подготовить веб-часть и создать Android-проект
+        working-directory: android-app
+        run: |
+          npm run prepare-web
+          npx cap add android
+      - name: Иконка creallcut
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 scripts/android-icons.py
+      - name: Синхронизация и сборка debug APK
+        working-directory: android-app
+        run: |
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+      - name: Переименовать APK
+        run: cp android-app/android/app/build/outputs/apk/debug/app-debug.apk creallcut.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: creallcut-apk
+          path: creallcut.apk
+      - name: Прикрепить APK к релизу
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" creallcut.apk --clobber
