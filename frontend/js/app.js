@@ -35,14 +35,7 @@ function screen(title, { back = '#/', right = null } = {}) {
 function homeScreen() {
   const root = h('div', { class: 'screen home' });
   const banner = h('div', {});
-  const drawBanner = () => {
-    const st = state.serverStatus;
-    if (st === 'ok') mount(banner, '');
-    else if (st === 'unknown') mount(banner, h('div', { class: 'banner info' }, h('span', { class: 'spinner' }), h('div', {}, 'Проверяю сервер…')));
-    else mount(banner, h('div', { class: 'banner warn' }, icon('alert', 22),
-      h('div', { class: 'grow' }, h('b', {}, st === 'auth' ? 'Нужен токен доступа' : 'Подключите сервер'), h('div', { class: 'small' }, st === 'auth' ? 'Сервер отклонил токен. Проверьте его в настройках.' : 'Для рендера, медиатеки и AI нужен бэкенд creallcut. Ручной монтаж работает и без него.')),
-      h('a', { class: 'btn primary', href: '#/settings' }, 'В настройки')));
-  };
+  const drawBanner = () => mount(banner, '');
   let aspect = '16:9';
   const nameInp = h('input', { type: 'text', placeholder: 'Название проекта', maxlength: '80', 'aria-label': 'Название проекта' });
   const aspBox = h('div', { class: 'aspects' });
@@ -74,7 +67,7 @@ function homeScreen() {
       h('section', { class: 'card col gap' }, h('h2', {}, 'Создать проект'), nameInp, aspBox, h('button', { class: 'btn primary big', onclick: create }, icon('plus', 20), ' Создать и открыть')),
       h('div', { class: 'tiles' },
         h('a', { class: 'tile', href: '#/library' }, icon('folder', 26), h('b', {}, 'Медиатека'), h('span', { class: 'muted small' }, 'Все файлы на сервере')),
-        h('a', { class: 'tile', href: '#/settings' }, icon('wand', 26), h('b', {}, 'Настройки AI'), h('span', { class: 'muted small' }, 'Сервер, ключи, модель'))),
+        h('a', { class: 'tile', href: '#/settings' }, icon('wand', 26), h('b', {}, 'Настройки AI'), h('span', { class: 'muted small' }, 'Ключ Claude или OpenAI, модель'))),
       h('section', { class: 'col gap-s' }, h('h2', {}, 'Недавние проекты'), recent)));
   mount(app, root);
   drawBanner();

@@ -41,7 +41,7 @@ export function openAddSheet() {
       item('video', 'Видео', 'Из медиатеки или с устройства', async () => { const [a] = await pickAssets({ kinds: ['video'], title: 'Выберите видео' }); if (a) askPlacement(a); }),
       item('image', 'Фото', 'Изображение / картинка', async () => { const [a] = await pickAssets({ kinds: ['image'], title: 'Выберите фото' }); if (a) askPlacement(a); }),
       item('music', 'Аудио из файла', 'Музыка или звук', async () => { const [a] = await pickAssets({ kinds: ['audio'], title: 'Выберите аудио' }); if (a) E.addAssetAs(a); }),
-      item('wand', 'Сгенерировать музыку', 'Синтез на сервере', () => openMusicGenerator()),
+      item('wand', 'Сгенерировать музыку', 'Создаётся на устройстве', () => openMusicGenerator()),
       item('subs', 'Субтитр', 'Реплика на маркере', () => { E.addCue(); window.dispatchEvent(new CustomEvent('creallcut:mode', { detail: 'subs' })); })),
   });
 }

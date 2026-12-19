@@ -1,10 +1,12 @@
-// creallcut: минимальный оффлайн-кэш оболочки. Запросы к серверу и медиа НЕ кэшируются.
-const CACHE = 'creallcut-shell-v1';
+// creallcut: минимальный оффлайн-кэш оболочки. Запросы к нейросетям и медиа не кэшируются.
+const CACHE = 'creallcut-shell-v2';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/style.css',
   'js/app.js', 'js/schema.js', 'js/store.js', 'js/api.js', 'js/ui.js', 'js/edit.js',
   'js/preview.js', 'js/timeline.js', 'js/chat.js', 'js/inspector.js', 'js/library.js',
   'js/settings.js', 'js/export.js',
+  'js/local/media.js', 'js/local/synth.js', 'js/local/ai-providers.js', 'js/local/ai-tools.js', 'js/local/ai-agent.js', 'js/local/exporter.js',
+  'js/vendor/mp4-muxer.mjs', 'assets/icon-192.png', 'assets/icon-512.png',
 ];
 
 self.addEventListener('install', (e) => {

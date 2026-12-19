@@ -1,56 +1,52 @@
-// creallcut — серверный рендер (preview/final), прогресс, скачивание и «поделиться».
-import { api, mediaUrl, ApiError } from './api.js';
+// creallcut — экспорт на устройстве (preview/final): прогресс, скачивание и «поделиться». Сервер не нужен.
+import { mediaUrl, ApiError } from './api.js';
+import { exportVideo } from './local/exporter.js';
 import { state } from './store.js';
 import { h, icon, openModal, toast, toastError, sleep, clamp, mount, fmtClock } from './ui.js';
 import { totalDuration } from './schema.js';
 
-// Запускает рендер и опрашивает job. Возвращает { cancel, promise } (promise → финальный job или бросает ошибку)
+// Запускает экспорт на устройстве. Возвращает { cancel, promise } (promise → { url, durationSec } или бросает ошибку)
 export function runRender(quality, onUpdate) {
-  let jobId = null; let canceled = false;
+  const ctrl = new AbortController();
   const promise = (async () => {
     const project = JSON.parse(JSON.stringify(state.project));
-    const r = await api.render(project, quality);
-    jobId = r.jobId;
-    if (canceled) { try { await api.cancelJob(jobId); } catch { /* ignore */ } throw new ApiError('Рендер отменён.'); }
-    let fails = 0;
-    for (;;) {
-      await sleep(1000);
-      let job;
-      try { job = await api.job(jobId); fails = 0; } catch (e) {
-        if (canceled) throw new ApiError('Рендер отменён.');
-        if (e.network && ++fails < 6) continue;
-        throw e;
-      }
-      onUpdate?.(job);
-      if (job.status === 'done') return job;
-      if (job.status === 'error') throw new ApiError(job.error || 'Ошибка рендера на сервере.');
-      if (job.status === 'canceled') throw new ApiError('Рендер отменён.');
-    }
-  })();
-  return {
-    promise,
-    cancel() { canceled = true; if (jobId) api.cancelJob(jobId).catch(() => {}); },
-  };
+    return exportVideo(project, { quality, signal: ctrl.signal, onProgress: (p, stage) => onUpdate?.({ progress: p, stage, status: 'running' }) });
+  })().catch((e) => { throw e instanceof ApiError ? e : new ApiError(e.message || String(e)); });
+  return { promise, cancel() { ctrl.abort(); } };
 }
 
-export function downloadFile(url, name) {
-  const a = h('a', { href: mediaUrl(url, { download: true }), download: name, rel: 'noopener', style: { display: 'none' } });
+const native = () => !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+
+// В APK (Android WebView) скачивание blob: не работает — пишем файл во временную папку и открываем системное «Поделиться/Сохранить».
+async function nativeSave(url, name, title) {
+  const { Filesystem, Share } = window.Capacitor.Plugins;
+  const blob = await (await fetch(url)).blob();
+  const CH = 3 * 1024 * 1024; // кратно 3, чтобы base64 склеивался без швов
+  await Filesystem.deleteFile({ path: name, directory: 'CACHE' }).catch(() => {});
+  for (let off = 0, first = true; off < blob.size; off += CH, first = false) {
+    const data = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.onerror = rej; fr.readAsDataURL(blob.slice(off, off + CH)); });
+    if (first) await Filesystem.writeFile({ path: name, data, directory: 'CACHE' }); else await Filesystem.appendFile({ path: name, data, directory: 'CACHE' });
+  }
+  const { uri } = await Filesystem.getUri({ path: name, directory: 'CACHE' });
+  await Share.share({ title: title || name, url: uri, dialogTitle: 'Сохранить или отправить видео' });
+}
+
+export async function downloadFile(url, name) {
+  if (native()) {
+    try { await nativeSave(url, name); } catch (e) { if (!/cancel/i.test(String(e?.message))) toast('Не удалось сохранить видео: ' + (e?.message || e), { type: 'error' }); }
+    return;
+  }
+  const a = h('a', { href: mediaUrl(url), download: name, rel: 'noopener', style: { display: 'none' } });
   document.body.append(a); a.click(); setTimeout(() => a.remove(), 500);
 }
 
 export async function shareFile(url, name, title) {
+  if (native()) return downloadFile(url, name);
   try {
-    if (navigator.canShare && navigator.share) {
-      try {
-        const blob = await (await fetch(mediaUrl(url))).blob();
-        const file = new File([blob], name, { type: blob.type || 'video/mp4' });
-        if (navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title }); return; }
-      } catch (e) { if (e?.name === 'AbortError') return; }
-    }
-    const link = mediaUrl(url, { token: false });
-    if (navigator.share) { await navigator.share({ title, url: link }); return; }
-    await navigator.clipboard.writeText(link);
-    toast('Ссылка скопирована в буфер обмена');
+    const blob = await (await fetch(mediaUrl(url))).blob();
+    const file = new File([blob], name, { type: blob.type || 'video/mp4' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title }); return; }
+    toast('На этом устройстве нельзя поделиться файлом напрямую. Нажмите «Скачать MP4».');
   } catch (e) {
     if (e?.name !== 'AbortError') toast('Не удалось поделиться. Скачайте файл и отправьте вручную.', { type: 'error' });
   }
@@ -63,7 +59,7 @@ export function showVideoModal(url, { title = 'Результат', name = 'crea
   const body = h('div', { class: 'col gap' }, video,
     actions ? h('div', { class: 'row gap wrap' },
       h('button', { class: 'btn primary grow', onclick: () => downloadFile(url, name) }, icon('download', 18), ' Скачать MP4'),
-      navigator.share ? h('button', { class: 'btn grow', onclick: () => shareFile(url, name, title) }, icon('share', 18), ' Поделиться') : null) : null);
+      (navigator.share || native()) ? h('button', { class: 'btn grow', onclick: () => shareFile(url, name, title) }, icon('share', 18), ' Поделиться') : null) : null);
   return openModal({ title, body, wide: true, onClose: () => { try { video.pause(); video.removeAttribute('src'); video.load(); } catch { /* ignore */ } } });
 }
 
@@ -76,19 +72,19 @@ function guardProject() {
 // Общий UI рендера в модалке: прогресс → результат
 function renderModal(quality, title) {
   const fill = h('div', { class: 'bar-fill' });
-  const stage = h('div', { class: 'muted small center' }, 'Отправляю проект на сервер…');
+  const stage = h('div', { class: 'muted small center' }, 'Подготовка… Не сворачивайте приложение, пока идёт рендер.');
   const box = h('div', { class: 'col gap' }, h('div', { class: 'bar' }, fill), stage);
   let job = null; let finished = false;
   const m = openModal({ title, body: box, wide: true, closable: false, actions: [{ label: 'Отмена', kind: 'ghost', onClick: () => { job?.cancel(); } }] });
   job = runRender(quality, (j) => {
     fill.style.width = `${Math.round(clamp(j.progress || 0, 0, 1) * 100)}%`;
-    stage.textContent = `${j.stage || (j.status === 'queued' ? 'В очереди…' : 'Рендер…')} — ${Math.round(clamp(j.progress || 0, 0, 1) * 100)}%`;
+    stage.textContent = `${j.stage || 'Рендер…'} — ${Math.round(clamp(j.progress || 0, 0, 1) * 100)}%`;
   });
   job.promise.then((j) => {
     finished = true; m.close();
     const p = state.project;
-    showVideoModal(j.url, { title: quality === 'final' ? 'Готовое видео' : 'Предпросмотр от сервера', name: `${safeName(p?.name)}${quality === 'final' ? '' : '_preview'}.mp4` });
-    if (j.durationSec) toast(`Готово: ${fmtClock(j.durationSec)}`, { type: 'ok' });
+    showVideoModal(j.url, { title: quality === 'final' ? 'Готовое видео' : 'Предпросмотр (480p)', name: `${safeName(p?.name)}${quality === 'final' ? '' : '_preview'}.mp4` });
+    if (j.durationSec) toast(j.hasAudio === false && state.project?.audio?.length ? 'Готово, но звук не удалось закодировать на этом устройстве' : `Готово: ${fmtClock(j.durationSec)}`, { type: j.hasAudio === false && state.project?.audio?.length ? 'error' : 'ok' });
   }).catch((e) => {
     if (finished) return;
     m.close();
@@ -118,7 +114,7 @@ export function openExport() {
   openModal({
     title: 'Экспорт видео',
     body: h('div', { class: 'col gap' }, h('div', { class: 'fld' }, h('div', { class: 'lbl' }, 'Качество'), seg), info,
-      h('div', { class: 'muted small' }, 'Рендер выполняется на вашем сервере. После окончания можно скачать MP4 или поделиться.')),
+      h('div', { class: 'muted small' }, 'Видео собирается прямо на вашем устройстве: не сворачивайте приложение и не блокируйте экран, пока идёт экспорт. Длинные ролики займут несколько минут.')),
     actions: [
       { label: 'Отмена', kind: 'ghost' },
       { label: 'Начать рендер', kind: 'primary', onClick: () => { setTimeout(() => renderModal(quality, quality === 'final' ? 'Экспорт видео' : 'Черновик'), 50); } },

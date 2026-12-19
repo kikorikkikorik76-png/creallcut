@@ -2,12 +2,7 @@
   "appId": "com.creallcut.app",
   "appName": "creallcut",
   "webDir": "www",
-  "server": {
-    "androidScheme": "http",
-    "cleartext": true
-  },
   "android": {
-    "allowMixedContent": true,
     "backgroundColor": "#0b0b14"
   }
 }

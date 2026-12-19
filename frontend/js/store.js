@@ -35,7 +35,7 @@ export const state = {
   time: 0,
   assets: new Map(),
   health: null,
-  serverStatus: 'unknown', // unknown | ok | down | auth
+  serverStatus: 'ok', // сервер не нужен: всегда ok
   serverError: '',
 };
 

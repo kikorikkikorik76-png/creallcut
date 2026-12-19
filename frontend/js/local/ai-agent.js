@@ -1,16 +1,21 @@
-import { createAdapter } from './providers.js';
-import { TOOLS, execTool, summarizeProject, touch } from './tools.js';
-import { listAssets, loadAsset } from '../assets.js';
-import { normalizeProject, TRANSITIONS, EFFECTS, ANIMS, BG_THEMES, FONTS } from '../../../frontend/js/schema.js';
-import { scrub, httpError } from '../utils.js';
-import { uid } from '../../../frontend/js/schema.js';
+import { createAdapter } from './ai-providers.js';
+import { TOOLS, execTool, summarizeProject, touch } from './ai-tools.js';
+import { state, getAsset } from '../store.js';
+import { normalizeProject, TRANSITIONS, EFFECTS, ANIMS, BG_THEMES, FONTS, uid } from '../schema.js';
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+const scrub = (text, secrets = []) => {
+  let out = String(text ?? '');
+  for (const s of secrets) if (s && s.length > 8) out = out.split(s).join('***');
+  return out.replace(/(sk-[A-Za-z0-9_-]{10,}|sk-ant-[A-Za-z0-9_-]{10,})/g, '***');
+};
+const listAssets = () => [...state.assets.values()];
 
 const MAX_STEPS = 30;
 const chats = new Map();
 
 export const getChat = (id) => chats.get(id);
 export function cancelChat(id) { const c = chats.get(id); if (!c) return false; c.controller.abort(); if (c.status === 'running') { c.status = 'error'; c.error = 'Отменено'; } return true; }
-setInterval(() => { const lim = Date.now() - 3600e3; for (const [id, c] of chats) if (c.createdAt < lim) chats.delete(id); }, 600e3).unref();
+setInterval(() => { const lim = Date.now() - 3600e3; for (const [id, c] of chats) if (c.createdAt < lim) chats.delete(id); }, 600e3);
 
 const SYSTEM = (project, assets, mentioned) => `Ты — AI-монтажёр в видеоредакторе creallcut. Пользователь монтирует видео ТОЛЬКО через общение с тобой: ты сам вносишь все правки в проект с помощью инструментов. Отвечай по-русски, кратко и по делу.
 
@@ -76,7 +81,7 @@ export function startChat(body, key, openaiKey) {
   while (history.length && history[0].role !== 'user') history.shift();
 
   const project = normalizeProject(body.project || {});
-  const mentioned = (Array.isArray(body.mentions) ? body.mentions : []).map(loadAsset).filter(Boolean);
+  const mentioned = (Array.isArray(body.mentions) ? body.mentions : []).map(getAsset).filter(Boolean);
   const chat = { id: uid('chat'), status: 'running', events: [], reply: null, project: null, error: null, createdAt: Date.now(), controller: new AbortController() };
   chats.set(chat.id, chat);
   const push = (type, text) => chat.events.push({ i: chat.events.length, type, text });

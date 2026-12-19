@@ -1,16 +1,12 @@
-// Инструменты AI-монтажёра. Каждый меняет рабочую копию проекта (ctx.project) и возвращает текст для модели.
-import fs from 'node:fs';
-import path from 'node:path';
-import { config, dirs } from '../config.js';
-import { run, httpError } from '../utils.js';
-import { loadAsset, assetFile, listAssets, publicAsset, registerFile, newUploadName } from '../assets.js';
-import { generateMusicAsset, MUSIC_STYLES } from '../music.js';
-import { transcribeAsset } from '../transcribe.js';
+// Инструменты AI-монтажёра (работают прямо в браузере). Каждый меняет рабочую копию проекта и возвращает текст для модели.
+import { state, getAsset, mergeAssets } from '../store.js';
+import { importBlob, decodeAssetAudio, getAssetBlob, toMono16k, wavFromMono16k } from './media.js';
+import { synthMusic, MUSIC_STYLES, MUSIC_LABELS } from './synth.js';
 import {
   normalizeProject, normalizeScene, normalizeLayer, normalizeAudio, uid, totalDuration, sceneStarts,
   TRANSITIONS, EFFECTS, ANIMS, ASPECTS, BG_THEMES,
-} from '../../../frontend/js/schema.js';
-
+} from '../schema.js';
+const OPENAI = 'https://api.openai.com';
 const obj = (properties, required = []) => ({ type: 'object', properties, required });
 const S = { type: 'string' }, N = { type: 'number' };
 const ref = { description: 'Номер (с 1) или id', anyOf: [{ type: 'integer' }, { type: 'string' }] };
@@ -54,7 +50,7 @@ const findLayer = (sc, r) => {
   if (i < 0 || i >= sc.layers.length) throw new Error(`Слоя «${r}» нет в сцене «${sc.name}». Слоёв: ${sc.layers.length}`);
   return i;
 };
-const checkAssets = (ids) => { for (const id of ids.filter(Boolean)) if (!loadAsset(id)) throw new Error(`Файла с id «${id}» нет. Посмотри list_assets`); };
+const checkAssets = (ids) => { for (const id of ids.filter(Boolean)) if (!getAsset(id)) throw new Error(`Файла с id «${id}» нет. Посмотри list_assets`); };
 const assetIdsIn = (o) => [o.assetId, ...(o.bg?.assetId ? [o.bg.assetId] : []), ...(o.layers || []).map((l) => l.assetId)];
 const touch = (ctx) => {
   const p = ctx.project;
@@ -79,56 +75,139 @@ export function summarizeProject(p) {
   };
 }
 
-async function extractFrames(m, times, w = 512) {
+
+const once = (el, ev, ms = 15000) => new Promise((res, rej) => {
+  const to = setTimeout(() => rej(new Error('Видео не отвечает')), ms);
+  el.addEventListener(ev, () => { clearTimeout(to); res(); }, { once: true });
+  el.addEventListener('error', () => { clearTimeout(to); rej(new Error('Не удалось прочитать видео')); }, { once: true });
+});
+async function openVideo(a) {
+  const v = document.createElement('video');
+  v.muted = true; v.preload = 'auto'; v.playsInline = true; v.src = a.url;
+  await once(v, 'loadeddata');
+  return v;
+}
+async function seekTo(v, t) {
+  v.currentTime = Math.min(Math.max(0, t), Math.max(0, (v.duration || 0) - 0.05));
+  await once(v, 'seeked');
+}
+function frameB64(src, w, h, maxW = 512) {
+  const cw = Math.min(maxW, w); const ch = Math.max(2, Math.round((h / w) * cw));
+  const c = document.createElement('canvas'); c.width = cw; c.height = ch;
+  c.getContext('2d').drawImage(src, 0, 0, cw, ch);
+  return c.toDataURL('image/jpeg', 0.7).split(',')[1];
+}
+async function extractFrames(a, times) {
   const out = [];
-  for (const t of times) {
-    const f = path.join(dirs.tmp, `f_${Math.random().toString(36).slice(2)}.jpg`);
-    const r = await run(config.ffmpeg, ['-y', '-v', 'error', '-ss', String(Math.max(0, t)), '-i', assetFile(m), '-frames:v', '1', '-vf', `scale=${w}:-2`, '-q:v', '5', f]);
-    if (r.code === 0 && fs.existsSync(f)) { out.push({ mime: 'image/jpeg', b64: fs.readFileSync(f).toString('base64'), t }); fs.rmSync(f, { force: true }); }
+  if (a.kind === 'image') {
+    const img = new Image(); img.src = a.url; await img.decode();
+    return [{ mime: 'image/jpeg', b64: frameB64(img, img.naturalWidth, img.naturalHeight), t: 0 }];
   }
+  const v = await openVideo(a);
+  try {
+    for (const t of times) { await seekTo(v, t); out.push({ mime: 'image/jpeg', b64: frameB64(v, v.videoWidth, v.videoHeight), t }); }
+  } finally { v.removeAttribute('src'); v.load(); }
   return out;
 }
 
-export async function findHighlights(m, clip = 8, count = 3) {
-  const dur = m.duration || 0;
+export async function findHighlights(a, clip = 8, count = 3) {
+  const dur = a.duration || 0;
   if (!dur) return [];
-  const scoreBy = new Map();
-  const bump = (sec, v) => scoreBy.set(sec, (scoreBy.get(sec) || 0) + v);
-  if (m.kind === 'video') {
-    const r = await run(config.ffmpeg, ['-v', 'error', '-i', assetFile(m), '-vf', "fps=4,scale=160:-2,select='gt(scene,0.25)',metadata=print:file=-", '-an', '-f', 'null', '-']);
-    for (const mm of (r.stdout + r.stderr).matchAll(/pts_time:([\d.]+)/g)) bump(Math.floor(+mm[1]), 1.5);
-  }
-  if (m.hasAudio) {
-    const r = await run(config.ffmpeg, ['-v', 'error', '-i', assetFile(m), '-vn', '-af', 'aresample=8000,asetnsamples=n=8000:p=0,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-', '-f', 'null', '-']);
-    let t = null;
-    for (const line of r.stdout.split('\n')) {
-      const a = line.match(/pts_time:([\d.]+)/); if (a) t = Math.floor(+a[1]);
-      const b = line.match(/RMS_level=(-?[\d.]+|-inf)/);
-      if (b && t != null) { const db = b[1] === '-inf' ? -90 : +b[1]; bump(t, Math.max(0, (db + 60) / 20)); }
+  const score = new Map();
+  const bump = (s, v) => score.set(s, (score.get(s) || 0) + v);
+  if (a.kind !== 'image') {
+    const buf = await decodeAssetAudio(a.id, 8000).catch(() => null);
+    if (buf) {
+      const d = buf.getChannelData(0); const sr = buf.sampleRate;
+      for (let s = 0; s * sr < d.length; s++) {
+        let sum = 0; const from = s * sr; const to = Math.min(d.length, from + sr);
+        for (let i = from; i < to; i++) sum += d[i] * d[i];
+        const db = 10 * Math.log10(sum / Math.max(1, to - from) + 1e-9);
+        bump(s, Math.max(0, (db + 60) / 20));
+      }
     }
   }
+  if (a.kind === 'video') {
+    const v = await openVideo(a);
+    try {
+      const W = 48, H = 27; const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d', { willReadFrequently: true });
+      let prev = null; const step = Math.max(1, Math.ceil(dur / 240));
+      for (let s = 0; s < dur; s += step) {
+        await seekTo(v, s); x.drawImage(v, 0, 0, W, H);
+        const px = x.getImageData(0, 0, W, H).data; let diff = 0;
+        if (prev) { for (let i = 0; i < px.length; i += 4) diff += Math.abs(px[i] - prev[i]); diff /= (px.length / 4) * 255; bump(Math.floor(s), diff * 12); }
+        prev = px;
+      }
+    } finally { v.removeAttribute('src'); v.load(); }
+  }
   const windows = [];
-  for (let s = 0; s + 1 <= dur; s += 1) {
-    let sum = 0; for (let k = 0; k < clip; k++) sum += scoreBy.get(Math.floor(s + k)) || 0;
-    windows.push({ start: s, score: sum });
-  }
-  windows.sort((a, b) => b.score - a.score);
+  for (let s = 0; s + 1 <= dur; s += 1) { let sum = 0; for (let k = 0; k < clip; k++) sum += score.get(Math.floor(s + k)) || 0; windows.push({ start: s, score: sum }); }
+  windows.sort((p, q) => q.score - p.score);
   const picked = [];
-  for (const w of windows) {
-    if (picked.length >= count) break;
-    if (picked.every((p) => Math.abs(p.start - w.start) >= clip)) picked.push(w);
-  }
+  for (const w of windows) { if (picked.length >= count) break; if (picked.every((p) => Math.abs(p.start - w.start) >= clip)) picked.push(w); }
   if (!picked.length) picked.push({ start: 0, score: 0 });
   return picked.map((p) => ({ start: p.start, end: Math.min(dur, p.start + clip), score: +p.score.toFixed(1) }));
+}
+
+export async function makeMusic({ style = 'chill', duration = 30, bpm }) {
+  if (!MUSIC_STYLES.includes(style)) throw new Error(`Неизвестный стиль музыки. Доступно: ${MUSIC_STYLES.join(', ')}`);
+  const sec = Math.max(5, Math.min(300, Number(duration) || 30));
+  await new Promise((r) => setTimeout(r, 30)); // дать интерфейсу перерисоваться перед тяжёлым синтезом
+  const blob = synthMusic(style, sec, bpm ? Number(bpm) : undefined);
+  const a = await importBlob(blob, `Музыка — ${MUSIC_LABELS[style]} (${Math.round(sec)} с).wav`, 'audio');
+  mergeAssets([a]);
+  return a;
+}
+
+export async function transcribeAsset(assetId, { openaiKey, language } = {}) {
+  if (!openaiKey) throw new Error('Для авто-субтитров нужен ключ OpenAI (Настройки AI → OpenAI-ключ для Whisper и картинок)');
+  const a = getAsset(assetId);
+  if (!a) throw new Error('Файл не найден');
+  const buf = await decodeAssetAudio(assetId, 16000);
+  if (!buf) throw new Error('В этом файле нет звуковой дорожки (или формат звука не поддерживается)');
+  const mono = await toMono16k(buf);
+  const CH = 16000 * 600; const cues = [];
+  for (let off = 0, c = 0; off < mono.length; off += CH, c++) {
+    const wav = wavFromMono16k(mono.subarray(off, Math.min(mono.length, off + CH)));
+    const form = new FormData();
+    form.append('file', wav, 'audio.wav'); form.append('model', 'whisper-1'); form.append('response_format', 'verbose_json');
+    if (language) form.append('language', language);
+    let res;
+    try { res = await fetch(`${OPENAI}/v1/audio/transcriptions`, { method: 'POST', headers: { Authorization: `Bearer ${openaiKey}` }, body: form }); } catch { throw new Error('Не удалось связаться с OpenAI (нет интернета?)'); }
+    const text = await res.text();
+    if (!res.ok) throw new Error(`OpenAI Whisper: ${text.slice(0, 250).split(openaiKey).join('***')}${res.status === 401 ? ' (неверный ключ)' : ''}`);
+    for (const s of JSON.parse(text).segments || []) {
+      const tx = String(s.text || '').trim();
+      if (tx) cues.push({ start: +(s.start + c * 600).toFixed(2), end: +(s.end + c * 600).toFixed(2), text: tx });
+    }
+  }
+  return cues;
+}
+
+export async function generateImageAsset(prompt, key, size = '1536x1024') {
+  let res;
+  try {
+    res = await fetch(`${OPENAI}/v1/images/generations`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'gpt-image-1', prompt, size, n: 1 }) });
+  } catch { throw new Error('Не удалось связаться с OpenAI (нет интернета?)'); }
+  const text = await res.text();
+  if (!res.ok) throw new Error(`OpenAI Images: ${text.slice(0, 250).split(key).join('***')}`);
+  const d = JSON.parse(text).data?.[0];
+  let blob;
+  if (d?.b64_json) { const bin = atob(d.b64_json); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); blob = new Blob([u8], { type: 'image/png' }); }
+  else if (d?.url) blob = await (await fetch(d.url)).blob();
+  else throw new Error('OpenAI не вернул изображение');
+  const a = await importBlob(blob, `ИИ-картинка — ${prompt.slice(0, 40)}.png`, 'image');
+  mergeAssets([a]);
+  return a;
 }
 
 export async function execTool(name, input, ctx) {
   const p = ctx.project;
   switch (name) {
     case 'get_project': return JSON.stringify(summarizeProject(p));
-    case 'list_assets': return JSON.stringify(listAssets().map((a) => ({ id: a.id, name: a.name, kind: a.kind, duration: +a.duration.toFixed(1), size: a.width ? `${a.width}x${a.height}` : null, hasAudio: a.hasAudio })));
+    case 'list_assets': return JSON.stringify([...state.assets.values()].map((a) => ({ id: a.id, name: a.name, kind: a.kind, duration: +a.duration.toFixed(1), size: a.width ? `${a.width}x${a.height}` : null, hasAudio: a.hasAudio })));
     case 'view_asset_frames': {
-      const m = loadAsset(input.assetId); if (!m) throw new Error('Файл не найден');
+      const m = getAsset(input.assetId); if (!m) throw new Error('Файл не найден');
       if (m.kind === 'audio') throw new Error('У аудиофайла нет кадров');
       const n = Math.max(1, Math.min(6, input.count || 4));
       const times = Array.isArray(input.times) && input.times.length ? input.times.slice(0, 6) : m.kind === 'image' ? [0] : Array.from({ length: n }, (_, i) => (m.duration * (i + 0.5)) / n);
@@ -136,7 +215,7 @@ export async function execTool(name, input, ctx) {
       return { text: `Кадры «${m.name}» на секундах: ${images.map((i) => i.t.toFixed(1)).join(', ')} (длительность ${m.duration.toFixed(1)} с, ${m.width}x${m.height})`, images };
     }
     case 'find_highlights': {
-      const m = loadAsset(input.assetId); if (!m) throw new Error('Файл не найден');
+      const m = getAsset(input.assetId); if (!m) throw new Error('Файл не найден');
       const r = await findHighlights(m, input.clipSeconds || 8, input.count || 3);
       return `Лучшие фрагменты «${m.name}» (start/end в секундах файла): ${JSON.stringify(r)}`;
     }
@@ -207,7 +286,7 @@ export async function execTool(name, input, ctx) {
     }
     case 'generate_music': {
       const total = totalDuration(p) || 30;
-      const m = await generateMusicAsset({ style: input.style, duration: input.duration || Math.ceil(total) + 2 });
+      const m = await makeMusic({ style: input.style, duration: input.duration || Math.ceil(total) + 2 });
       ctx.newAssets.push(m.id);
       if (input.addToProject !== false) p.audio.push(normalizeAudio({ assetId: m.id, name: m.name, volume: input.volume ?? 0.5, start: 0, loop: true }));
       return `Музыка создана: assetId=${m.id}${input.addToProject !== false ? ', добавлена на дорожку' : ''}`;
@@ -235,7 +314,7 @@ export async function execTool(name, input, ctx) {
       return `Субтитры обновлены (${p.subtitles.cues.length} реплик)`;
     }
     case 'generate_image': {
-      const key = ctx.openaiKey || config.openaiKey;
+      const key = ctx.openaiKey;
       if (!key) throw new Error('Для генерации картинок нужен ключ OpenAI');
       const m = await generateImageAsset(input.prompt, key, input.size);
       ctx.newAssets.push(m.id);
@@ -245,22 +324,5 @@ export async function execTool(name, input, ctx) {
   }
 }
 
-export async function generateImageAsset(prompt, key, size = '1536x1024') {
-  const res = await fetch(`${config.openaiBase}/v1/images/generations`, {
-    method: 'POST', headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ model: 'gpt-image-1', prompt, size, n: 1 }),
-  });
-  const text = await res.text();
-  if (!res.ok) throw httpError(502, `OpenAI Images: ${text.slice(0, 200).replace(key, '***')}`);
-  const j = JSON.parse(text);
-  const b64 = j.data?.[0]?.b64_json;
-  let buf;
-  if (b64) buf = Buffer.from(b64, 'base64');
-  else if (j.data?.[0]?.url) buf = Buffer.from(await (await fetch(j.data[0].url)).arrayBuffer());
-  else throw httpError(502, 'OpenAI не вернул изображение');
-  const file = newUploadName('.png');
-  fs.writeFileSync(path.join(dirs.uploads, file), buf);
-  return registerFile({ file, name: `ИИ-картинка — ${prompt.slice(0, 40)}.png`, kind: 'image' });
-}
 
-export { touch, hasAsset };
+export { touch };

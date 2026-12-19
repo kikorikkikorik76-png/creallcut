@@ -37,11 +37,9 @@ export function mountChat(root) {
   function clearChat() { if (running) return; messages = []; save(); draw(); }
 
   function drawHint() {
-    const sk = state.serverStatus;
-    if (sk === 'down' || sk === 'unknown') mount(hint, h('div', { class: 'banner warn' }, icon('alert', 20), h('div', {}, h('b', {}, 'Сервер не подключён. '), 'Чат и рендер работают через сервер. Ручной монтаж доступен. ', h('a', { href: '#/settings' }, 'Открыть настройки'))));
-    else if (!aiConfigured()) mount(hint, h('div', { class: 'banner info' }, icon('wand', 20), h('div', {}, h('b', {}, 'AI не настроен. '), 'Добавьте API-ключ Claude или OpenAI, чтобы монтажёр работал за вас. Ручной монтаж уже доступен. ', h('a', { href: '#/settings' }, 'Настроить AI'))));
+    if (!aiConfigured()) mount(hint, h('div', { class: 'banner info' }, icon('wand', 20), h('div', {}, h('b', {}, 'AI не настроен. '), 'Добавьте API-ключ Claude или OpenAI, чтобы монтажёр работал за вас. Ручной монтаж уже доступен. ', h('a', { href: '#/settings' }, 'Настроить AI'))));
     else mount(hint, '');
-    input.disabled = !aiConfigured() || state.serverStatus === 'down';
+    input.disabled = !aiConfigured();
     sendBtn.disabled = input.disabled && !running;
     input.placeholder = input.disabled ? 'AI недоступен' : 'Опишите, что смонтировать… (@ — файл)';
   }
@@ -182,12 +180,12 @@ export function mountChat(root) {
     if (!state.project.scenes.length) return;
     const fill = h('div', { class: 'bar-fill' }); const txt = h('span', { class: 'muted small' }, 'Готовлю предпросмотр…');
     const btn = h('button', { class: 'btn sm primary', hidden: true }, icon('play', 16), ' Смотреть');
-    const el = h('div', { class: 'msg assistant' }, h('div', { class: 'bubble render-card' }, h('div', { class: 'row gap' }, icon('film', 18), h('b', {}, 'Предпросмотр от сервера')), h('div', { class: 'bar' }, fill), txt, btn));
+    const el = h('div', { class: 'msg assistant' }, h('div', { class: 'bubble render-card' }, h('div', { class: 'row gap' }, icon('film', 18), h('b', {}, 'Предпросмотр')), h('div', { class: 'bar' }, fill), txt, btn));
     const job = runRender('preview', (j) => { fill.style.width = `${Math.round((j.progress || 0) * 100)}%`; txt.textContent = `${j.stage || 'Рендер'} — ${Math.round((j.progress || 0) * 100)}%`; });
     renderJobCtl = { el, job };
     job.promise.then((j) => {
       fill.style.width = '100%'; txt.textContent = 'Готово'; btn.hidden = false;
-      btn.onclick = () => showVideoModal(j.url, { title: 'Предпросмотр от сервера', name: 'creallcut_preview.mp4' });
+      btn.onclick = () => showVideoModal(j.url, { title: 'Предпросмотр', name: 'creallcut_preview.mp4' });
     }).catch((e) => { txt.textContent = /отменён/i.test(e.message) ? 'Рендер отменён' : `Предпросмотр не готов: ${e.message}`; });
     draw();
   }

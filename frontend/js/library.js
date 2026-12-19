@@ -87,7 +87,7 @@ export function pickAssets({ kinds = ['video', 'image', 'audio'], multiple = fal
       mount(grid, list.length ? list.map((a) => assetCard(a, {
         selected: chosen.has(a.id),
         onClick: () => { if (multiple) { chosen.has(a.id) ? chosen.delete(a.id) : chosen.add(a.id); draw(); } else { finish([a]); m.close(); } },
-      })) : emptyState('folder', 'Здесь пока пусто', 'Загрузите файлы с устройства — они появятся в медиатеке сервера.'));
+      })) : emptyState('folder', 'Здесь пока пусто', 'Загрузите файлы с устройства — они сохранятся на устройстве и будут доступны в любом проекте.'));
     };
     const refresh = async () => { try { await loadAssets(); } catch (e) { toastError(e); } draw(); };
     draw(); refresh();
@@ -121,10 +121,10 @@ export function openAssetSheet(a, { inProject = false } = {}) {
       h('button', {
         class: 'btn danger-ghost', onclick: async () => {
           const used = hasProject ? E.assetUsage(state.project, a.id) : 0;
-          if (!(await confirmDialog(`Удалить «${a.name}» с сервера навсегда?${used ? `\nФайл используется в проекте (${used} шт.) — там он пропадёт.` : ''}`, { danger: true, okLabel: 'Удалить' }))) return;
+          if (!(await confirmDialog(`Удалить «${a.name}» с устройства навсегда?${used ? `\nФайл используется в проекте (${used} шт.) — там он пропадёт.` : ''}`, { danger: true, okLabel: 'Удалить' }))) return;
           try { await api.deleteAsset(a.id); removeAsset(a.id); stop(); m.close(); toast('Файл удалён'); } catch (e) { toastError(e); }
         },
-      }, icon('trash', 18), ' Удалить с сервера')),
+      }, icon('trash', 18), ' Удалить с устройства')),
   });
 }
 
@@ -188,10 +188,10 @@ export function openMusicGenerator() {
       ctlSelect({ label: 'Стиль', value: o.style, options: MUSIC_STYLES, onChange: (v) => { o.style = v; } }),
       ctlNum({ label: 'Длительность', unit: 'сек', value: o.duration, min: 5, max: 300, step: 1, onInput: (v) => { o.duration = v; } }),
       ctlNum({ label: 'Темп (BPM), необязательно', value: 0, min: 0, max: 220, step: 1, onInput: (v) => { o.bpm = v; }, hint: '0 — подобрать автоматически' }),
-      h('div', { class: 'muted small' }, 'Музыка синтезируется на сервере и добавится как аудио-дорожка.')),
+      h('div', { class: 'muted small' }, 'Музыка создаётся прямо на устройстве и добавится как аудио-дорожка.')),
     actions: [{ label: 'Отмена', kind: 'ghost' }, {
       label: 'Создать', kind: 'primary', onClick: async () => {
-        const box = progressBox('Создаю музыку…'); box.set(0.3, 'Синтез на сервере…');
+        const box = progressBox('Создаю музыку…'); box.set(0.3, 'Синтез музыки…');
         try {
           const a = await api.music({ style: o.style, duration: Math.round(o.duration), bpm: o.bpm >= 40 ? o.bpm : undefined });
           mergeAssets([a]); E.addAudioFromAsset(a); box.close(); toast('Музыка добавлена', { type: 'ok' });
@@ -208,7 +208,7 @@ export function openImageGenerator() {
   if (!state.project) return;
   openModal({
     title: 'Картинка по описанию',
-    body: h('div', { class: 'col gap' }, h('div', { class: 'muted small' }, 'Нужен ключ OpenAI (в настройках) или ключ на сервере.')),
+    body: h('div', { class: 'col gap' }, h('div', { class: 'muted small' }, 'Нужен ключ OpenAI (в настройках) .')),
     actions: [{ label: 'Закрыть', kind: 'ghost' }, {
       label: 'Описать…', kind: 'primary', onClick: async () => {
         const prompt = await promptDialog('Опишите картинку', '', { placeholder: 'Неоновый город ночью, киберпанк', multiline: true, okLabel: 'Создать' });

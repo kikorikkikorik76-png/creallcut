@@ -2,7 +2,7 @@
 // (layerAnimState, sceneStarts, totalDuration, transitionOverlap, layerDuration).
 import { sceneStarts, totalDuration, layerAnimState, layerDuration, transitionOverlap } from './schema.js';
 import { state, on, getAsset, setTime } from './store.js';
-import { assetPlayUrl, assetThumbUrl } from './api.js';
+import { assetPlayUrl, assetFullUrl, assetThumbUrl } from './api.js';
 import { h, icon, clamp, fmtTime, mount } from './ui.js';
 import { openPreviewRender } from './export.js';
 
@@ -64,19 +64,19 @@ function drawFit(ctx, src, sw, sh, bx, by, bw, bh, fit) {
   }
 }
 
-class Player {
+export class Player {
   constructor() {
     this.canvas = null; this.ctx = null; this.project = null;
     this.time = 0; this.playing = false; this.duration = 0; this.starts = [];
     this.imgs = new Map(); this.vids = new Map(); this.auds = new Map(); this.bufs = {};
     this.raf = 0; this.last = 0; this.dirty = true; this.frameNo = 0;
     this.subs = new Set(); this.slots = null; this.unsub = [];
-    this.holder = null;
+    this.holder = null; this.exporting = false; this.silent = false;
   }
 
   // ----- подписка на время/состояние -----
   subscribe(fn) { this.subs.add(fn); return () => this.subs.delete(fn); }
-  notify() { for (const f of this.subs) { try { f(this.time, this.playing, this.duration); } catch (e) { console.error(e); } } setTime(this.time); }
+  notify() { if (this.silent) return; for (const f of this.subs) { try { f(this.time, this.playing, this.duration); } catch (e) { console.error(e); } } setTime(this.time); }
 
   attach(canvas) {
     this.canvas = canvas; this.ctx = canvas.getContext('2d');
@@ -184,7 +184,7 @@ class Player {
   getVideo(asset, slotNo) {
     const key = `${asset.id}#${slotNo}`;
     let v = this.vids.get(key);
-    const url = assetPlayUrl(asset);
+    const url = this.exporting ? assetFullUrl(asset) : assetPlayUrl(asset);
     if (v && v.url !== url) { this.killMedia(v.el); this.vids.delete(key); v = null; }
     if (!v) {
       const el = document.createElement('video');
@@ -223,7 +223,7 @@ class Player {
       }
     } else {
       if (!el.paused) el.pause();
-      if (!el.seeking && Math.abs(el.currentTime - tt) > 0.03) el.currentTime = tt;
+      if (!el.seeking && Math.abs(el.currentTime - tt) > (this.exporting ? 0.004 : 0.03)) el.currentTime = tt;
     }
   }
 
@@ -235,7 +235,7 @@ class Player {
     this.frameNo++;
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.filter = 'none'; ctx.globalCompositeOperation = 'source-over';
     const p = this.project;
-    if (!p || !p.scenes.length) { this.drawEmpty(ctx, W, H); this.syncAudio(0); return; }
+    if (!p || !p.scenes.length) { this.drawEmpty(ctx, W, H); if (!this.exporting) this.syncAudio(0); return; }
     const t = clamp(this.time, 0, Math.max(0, this.duration - 0.001));
     this.slots = new Map();
     const pfx = p.effects || [];
@@ -244,8 +244,47 @@ class Player {
     if (pfx.length) { ctx.clearRect(0, 0, W, H); this.fx(ctx, target.canvas, pfx, t, W, H); }
     this.drawSubs(ctx, t, W, H);
     this.evictVideos();
-    this.syncAudio(t);
+    if (!this.exporting) this.syncAudio(t);
   }
+  // ----- покадровый режим для экспорта (без рендер-цикла и без звука) -----
+  attachOffscreen(canvas) {
+    this.canvas = canvas; this.ctx = canvas.getContext('2d');
+    this.holder = h('div', { 'aria-hidden': 'true', style: { position: 'fixed', left: '0', top: '0', width: '2px', height: '2px', opacity: '0.01', pointerEvents: 'none', overflow: 'hidden', zIndex: '-1' } });
+    document.body.append(this.holder);
+    this.exporting = true; this.silent = true;
+  }
+  disposeOffscreen() {
+    for (const v of this.vids.values()) this.killMedia(v.el);
+    this.vids.clear(); this.imgs.clear(); this.holder?.remove(); this.holder = null; this.canvas = null; this.ctx = null;
+  }
+  mediaPending() {
+    const w = [];
+    for (const v of this.vids.values()) {
+      const el = v.el;
+      if (v.used === this.frameNo && !v.err && (el.seeking || el.readyState < 2)) {
+        w.push(new Promise((res) => {
+          const done = () => { clearTimeout(to); el.removeEventListener('seeked', done); el.removeEventListener('loadeddata', done); el.removeEventListener('error', done); res(); };
+          const to = setTimeout(done, 8000);
+          el.addEventListener('seeked', done); el.addEventListener('loadeddata', done); el.addEventListener('error', done);
+        }));
+      }
+    }
+    for (const e of this.imgs.values()) {
+      if (!e.ok && !e.err) w.push(new Promise((res) => { const to = setTimeout(res, 8000); e.img.decode().then(() => { clearTimeout(to); res(); }, () => { clearTimeout(to); res(); }); }));
+    }
+    return w;
+  }
+  async renderAt(t) {
+    this.time = t; this.draw();
+    for (let i = 0; i < 4; i++) {
+      const w = this.mediaPending();
+      if (!w.length) break;
+      await Promise.all(w);
+      await new Promise((r) => setTimeout(r, 0));
+      this.draw();
+    }
+  }
+
   drawEmpty(ctx, W, H) {
     const g = ctx.createLinearGradient(0, 0, W, H);
     g.addColorStop(0, '#171433'); g.addColorStop(1, '#0a1c2b');

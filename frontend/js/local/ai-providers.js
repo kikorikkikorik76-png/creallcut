@@ -1,6 +1,12 @@
 // Тонкие клиенты Claude Messages API и OpenAI Chat Completions (через fetch, без SDK).
-import { config } from '../config.js';
-import { httpError, scrub } from '../utils.js';
+const config = { anthropicBase: 'https://api.anthropic.com', openaiBase: 'https://api.openai.com' };
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+const scrub = (text, secrets = []) => {
+  let out = String(text ?? '');
+  for (const s of secrets) if (s && s.length > 8) out = out.split(s).join('***');
+  return out.replace(/(sk-[A-Za-z0-9_-]{10,}|sk-ant-[A-Za-z0-9_-]{10,})/g, '***');
+};
+const CLAUDE_HEADERS = (key) => ({ 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true', 'content-type': 'application/json' });
 
 const FALLBACK = {
   claude: [
@@ -14,11 +20,6 @@ const FALLBACK = {
     { id: 'gpt-4o-mini', name: 'gpt-4o-mini' },
   ],
 };
-
-export function resolveKey(provider, body = {}) {
-  if (provider === 'claude') return body.apiKey || config.anthropicKey || '';
-  return body.openaiKey || body.apiKey || config.openaiKey || '';
-}
 
 async function call(url, opts, key, timeoutMs = 120000, signal) {
   const ctl = new AbortController();
@@ -37,7 +38,7 @@ async function call(url, opts, key, timeoutMs = 120000, signal) {
   } catch (e) {
     if (e.name === 'AbortError') throw httpError(504, signal?.aborted ? 'Отменено' : 'Нейросеть не ответила вовремя');
     if (e.status) throw e;
-    throw httpError(502, `Не удалось связаться с API: ${scrub(e.message, [key])}`);
+    throw httpError(502, `Не удалось связаться с API (нет интернета или запрос заблокирован): ${scrub(e.message, [key])}`);
   } finally { clearTimeout(timer); }
 }
 
@@ -45,7 +46,7 @@ export async function listModels(provider, key) {
   if (!key) return { models: FALLBACK[provider], warning: 'Ключ не указан — показан стандартный список' };
   try {
     if (provider === 'claude') {
-      const j = await call(`${config.anthropicBase}/v1/models?limit=100`, { headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' } }, key, 20000);
+      const j = await call(`${config.anthropicBase}/v1/models?limit=100`, { headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' } }, key, 20000);
       const models = (j.data || []).map((m) => ({ id: m.id, name: m.display_name || m.id }));
       return { models: models.length ? models : FALLBACK.claude };
     }
@@ -62,7 +63,7 @@ export async function testConnection(provider, model, key) {
   if (!key) throw httpError(400, 'Укажите API-ключ');
   if (provider === 'claude') {
     await call(`${config.anthropicBase}/v1/messages`, {
-      method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+      method: 'POST', headers: CLAUDE_HEADERS(key),
       body: JSON.stringify({ model, max_tokens: 16, messages: [{ role: 'user', content: 'Ответь одним словом: ок' }] }),
     }, key, 30000);
   } else {
@@ -83,7 +84,7 @@ export function createAdapter(provider, { key, model, system, tools, history, si
     return {
       async step() {
         const j = await call(`${config.anthropicBase}/v1/messages`, {
-          method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+          method: 'POST', headers: CLAUDE_HEADERS(key),
           body: JSON.stringify({ model, max_tokens: 8000, system, tools: toolDefs, messages }),
         }, key, 180000, signal);
         messages.push({ role: 'assistant', content: j.content });

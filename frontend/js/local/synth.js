@@ -1,10 +1,4 @@
-// Процедурный синтез фоновой музыки (без внешних файлов): аккорды + бас + ритм.
-import fs from 'node:fs';
-import path from 'node:path';
-import { dirs, config } from './config.js';
-import { run } from './utils.js';
-import { registerFile, newUploadName } from './assets.js';
-
+// Синтез фоновой музыки прямо на устройстве (без внешних файлов): аккорды + бас + ритм → WAV.
 const SR = 32000;
 const STYLES = {
   chill:  { bpm: 78,  prog: [[0, 3, 7, 10], [5, 8, 12, 15], [3, 7, 10, 14], [7, 10, 14, 17]], root: 57, wave: 'sine', drums: 'soft', bass: 1 },
@@ -28,6 +22,7 @@ function osc(kind, ph) {
 }
 
 export function synthMusic(style, seconds, bpmOverride) {
+  seconds = Math.max(5, Math.min(300, Number(seconds) || 30));
   const st = STYLES[style] || STYLES.chill;
   const bpm = bpmOverride || st.bpm;
   const beat = 60 / bpm;
@@ -118,27 +113,18 @@ export function synthMusic(style, seconds, bpmOverride) {
   for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(L[i]), Math.abs(R[i]));
   const gain = peak > 0 ? 0.85 / peak : 1;
   const fade = Math.floor(0.05 * SR);
-  const buf = Buffer.alloc(n * 4 + 44);
-  buf.write('RIFF', 0); buf.writeUInt32LE(36 + n * 4, 4); buf.write('WAVEfmt ', 8);
-  buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(2, 22); buf.writeUInt32LE(SR, 24);
-  buf.writeUInt32LE(SR * 4, 28); buf.writeUInt16LE(4, 32); buf.writeUInt16LE(16, 34); buf.write('data', 36); buf.writeUInt32LE(n * 4, 40);
+  const ab = new ArrayBuffer(n * 4 + 44); const dv = new DataView(ab);
+  const wr = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+  wr(0, 'RIFF'); dv.setUint32(4, 36 + n * 4, true); wr(8, 'WAVEfmt ');
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 2, true); dv.setUint32(24, SR, true);
+  dv.setUint32(28, SR * 4, true); dv.setUint16(32, 4, true); dv.setUint16(34, 16, true); wr(36, 'data'); dv.setUint32(40, n * 4, true);
   for (let i = 0; i < n; i++) {
     const e = Math.min(1, i / fade, (n - i) / fade);
-    buf.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(L[i] * gain * e * 32767))), 44 + i * 4);
-    buf.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(R[i] * gain * e * 32767))), 46 + i * 4);
+    dv.setInt16(44 + i * 4, Math.max(-32768, Math.min(32767, Math.round(L[i] * gain * e * 32767))), true);
+    dv.setInt16(46 + i * 4, Math.max(-32768, Math.min(32767, Math.round(R[i] * gain * e * 32767))), true);
   }
-  return buf;
+  return new Blob([ab], { type: 'audio/wav' });
 }
 
-export async function generateMusicAsset({ style = 'chill', duration = 30, bpm }) {
-  if (!STYLES[style]) throw new Error(`Неизвестный стиль музыки. Доступно: ${MUSIC_STYLES.join(', ')}`);
-  const sec = Math.max(5, Math.min(300, Number(duration) || 30));
-  const wav = path.join(dirs.tmp, `m_${Date.now()}.wav`);
-  fs.writeFileSync(wav, synthMusic(style, sec, bpm ? Number(bpm) : undefined));
-  const file = newUploadName('.m4a');
-  const r = await run(config.ffmpeg, ['-y', '-v', 'error', '-i', wav, '-c:a', 'aac', '-b:a', '160k', path.join(dirs.uploads, file)]);
-  fs.rmSync(wav, { force: true });
-  if (r.code !== 0) throw new Error('Не удалось закодировать музыку');
-  const labels = { chill: 'Чилл', epic: 'Эпик', retro: 'Ретро', upbeat: 'Бодрая', dark: 'Тёмная', happy: 'Весёлая' };
-  return registerFile({ file, name: `Музыка — ${labels[style]} (${Math.round(sec)} с).m4a`, kind: 'audio' });
-}
+
+export const MUSIC_LABELS = { chill: 'Чилл', epic: 'Эпик', retro: 'Ретро', upbeat: 'Бодрая', dark: 'Тёмная', happy: 'Весёлая' };
