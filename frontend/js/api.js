@@ -4,7 +4,7 @@
 import { settings, state, setAssets, mergeAssets, setServerStatus, aiKey, aiModel, setSettings } from './store.js';
 import { importFiles, listLocalAssets, deleteLocalAsset } from './local/media.js';
 import { makeMusic, transcribeAsset, generateImageAsset } from './local/ai-tools.js';
-import { listModels, testConnection } from './local/ai-providers.js';
+import { listModels, testConnection, PROVIDERS } from './local/ai-providers.js';
 import { startChat, getChat, publicChat, cancelChat } from './local/ai-agent.js';
 
 export class ApiError extends Error {
@@ -27,8 +27,8 @@ export const assetPlayUrl = (a) => (a ? a.url : '');
 export const assetFullUrl = (a) => (a ? a.url : '');
 export const assetThumbUrl = (a) => (a ? (a.thumbUrl || (a.kind === 'image' ? a.url : '')) : '');
 
-const openaiKeyOf = () => settings.openaiKey || (settings.provider === 'openai' ? settings.openaiKey : '') || '';
-const keyFor = (provider) => (provider === 'openai' ? settings.openaiKey : settings.claudeKey) || '';
+const openaiKeyOf = () => settings.openaiKey || '';
+const keyFor = (provider) => settings[`${provider}Key`] || '';
 
 export const api = {
   health: async () => ({ ok: true, local: true, version: 'local' }),
@@ -42,13 +42,12 @@ export const api = {
     if (!key) throw new Error('Для генерации картинок нужен ключ OpenAI (Настройки AI)');
     return generateImageAsset(prompt, key);
   }),
-  models: wrap(async (provider) => listModels(provider, keyFor(provider))),
+  models: wrap(async (provider) => listModels(provider, keyFor(provider), settings.customUrl)),
   test: wrap(async (provider, model) => {
-    try { return await testConnection(provider, model, keyFor(provider)); } catch (e) { return { ok: false, message: e.message }; }
+    try { return await testConnection(provider, model, keyFor(provider), settings.customUrl); } catch (e) { return { ok: false, message: e.message }; }
   }),
   chatStart: wrap(async (body) => {
-    const key = body.provider === 'openai' ? (body.openaiKey || body.apiKey) : body.apiKey;
-    const chat = startChat(body, key, body.openaiKey || (body.provider === 'openai' ? body.apiKey : ''));
+    const chat = startChat(body, body.apiKey, body.openaiKey);
     return { chatId: chat.id };
   }),
   chatPoll: wrap(async (id, since) => {
@@ -63,7 +62,7 @@ export const api = {
 export function chatBody({ project, messages, mentions }) {
   return {
     provider: settings.provider, model: aiModel(),
-    apiKey: aiKey() || undefined, openaiKey: settings.openaiKey || undefined,
+    apiKey: aiKey() || undefined, openaiKey: settings.openaiKey || undefined, baseUrl: settings.customUrl || undefined,
     project, messages, mentions,
   };
 }
@@ -74,7 +73,7 @@ export async function ensureModel() {
   const r = await api.models(settings.provider);
   const id = r.models?.[0]?.id;
   if (!id) throw new ApiError('Не удалось получить список моделей. Укажите модель вручную в настройках.');
-  setSettings(settings.provider === 'openai' ? { openaiModel: id } : { claudeModel: id });
+  setSettings({ [`${settings.provider}Model`]: id });
   return id;
 }
 

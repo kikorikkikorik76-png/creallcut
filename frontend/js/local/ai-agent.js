@@ -1,4 +1,4 @@
-import { createAdapter } from './ai-providers.js';
+import { createAdapter, PROVIDERS } from './ai-providers.js';
 import { TOOLS, execTool, summarizeProject, touch } from './ai-tools.js';
 import { state, getAsset } from '../store.js';
 import { normalizeProject, TRANSITIONS, EFFECTS, ANIMS, BG_THEMES, FONTS, uid } from '../schema.js';
@@ -45,6 +45,10 @@ ${JSON.stringify(summarizeProject(project))}
 ${assets.map((a) => `- ${a.id} — «${a.name}» — ${a.kind}${a.kind !== 'image' ? ` ${a.duration.toFixed(1)}с` : ''}${a.width ? ` ${a.width}x${a.height}` : ''}${a.hasAudio ? ' со звуком' : ''}`).join('\n') || '(пусто)'}
 ${mentioned.length ? `\nПользователь упомянул в сообщении: ${mentioned.map((a) => `«${a.name}» (${a.id})`).join(', ')}` : ''}`;
 
+const NO_VISION = `
+
+ВАЖНО: эта модель не видит изображения, инструмента view_asset_frames у тебя нет. Определяй содержимое файлов по их именам, длительности и сообщению пользователя (find_highlights по-прежнему доступен). Если без картинки не понять, какой файл к чему относится, задай уточняющий вопрос.`;
+
 const toolText = (name, i) => {
   const q = (s) => (s ? `«${String(s).slice(0, 40)}»` : '');
   switch (name) {
@@ -72,9 +76,11 @@ const toolText = (name, i) => {
 
 export function startChat(body, key, openaiKey) {
   const { provider, model } = body;
-  if (!['claude', 'openai'].includes(provider)) throw httpError(400, 'Неизвестный провайдер (claude или openai)');
+  const P = PROVIDERS[provider];
+  if (!P) throw httpError(400, 'Неизвестный провайдер нейросети');
   if (!model) throw httpError(400, 'Выберите модель в настройках AI');
-  if (!key) throw httpError(400, provider === 'claude' ? 'Добавьте ключ Claude API в настройках AI' : 'Добавьте ключ OpenAI API в настройках AI');
+  if (!key) throw httpError(400, `Добавьте API-ключ (${P.label.split(' (')[0]}) в настройках AI`);
+  if (provider === 'custom' && !body.baseUrl) throw httpError(400, 'Укажите адрес API в настройках AI');
   const history = (Array.isArray(body.messages) ? body.messages : []).filter((m) => ['user', 'assistant'].includes(m.role) && typeof m.content === 'string' && m.content.trim()).slice(-30);
   if (!history.length || history[history.length - 1].role !== 'user') throw httpError(400, 'Нет сообщения пользователя');
   // у Claude первая реплика должна быть от user
@@ -88,7 +94,7 @@ export function startChat(body, key, openaiKey) {
   const ctx = { project, openaiKey, newAssets: [] };
 
   (async () => {
-    const adapter = createAdapter(provider, { key, model, system: SYSTEM(project, listAssets(), mentioned), tools: TOOLS, history, signal: chat.controller.signal });
+    const adapter = createAdapter(provider, { key, model, baseUrl: body.baseUrl, system: SYSTEM(project, listAssets(), mentioned) + (P.vision ? '' : NO_VISION), tools: P.vision ? TOOLS : TOOLS.filter((t) => t.name !== 'view_asset_frames'), history, signal: chat.controller.signal });
     let finalText = '';
     for (let step = 0; step < MAX_STEPS; step++) {
       if (chat.controller.signal.aborted) throw new Error('Отменено');

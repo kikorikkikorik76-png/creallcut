@@ -14,7 +14,7 @@ frontend/
     media.js          медиатека в IndexedDB, метаданные, превью, декодирование звука
     synth.js          синтез фоновой музыки (WAV) без внешних файлов
     exporter.js       экспорт MP4: кадры canvas → VideoEncoder (H.264) + микс звука (OfflineAudioContext) → AudioEncoder → mp4-muxer
-    ai-providers.js   Claude Messages API и OpenAI Chat Completions напрямую из браузера
+    ai-providers.js   реестр провайдеров: Claude Messages API и OpenAI-совместимый адаптер (OpenAI, Gemini, DeepSeek, свой адрес); в APK запросы идут через нативный HTTP
     ai-tools.js       инструменты AI-монтажёра (правки проекта, кадры видео, лучшие моменты, музыка, Whisper, картинки)
     ai-agent.js       цикл агента: запрос → вызовы инструментов → правка проекта → ответ
   js/vendor/mp4-muxer.mjs   сборка MP4 (MIT)

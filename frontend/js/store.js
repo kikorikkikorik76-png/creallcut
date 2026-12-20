@@ -43,6 +43,7 @@ export const state = {
 const DEFAULTS = {
   serverUrl: '', token: '', provider: 'claude',
   claudeKey: '', openaiKey: '', claudeModel: '', openaiModel: '', language: 'ru',
+  geminiKey: '', geminiModel: '', deepseekKey: '', deepseekModel: '', customKey: '', customModel: '', customUrl: '',
 };
 export const settings = { ...DEFAULTS, ...(ls.get(K.settings, {}) || {}) };
 export function setSettings(patch) {
@@ -50,11 +51,11 @@ export function setSettings(patch) {
   ls.set(K.settings, settings);
   emit('settings', settings);
 }
-export const aiKey = () => (settings.provider === 'openai' ? settings.openaiKey : settings.claudeKey);
-export const aiModel = () => (settings.provider === 'openai' ? settings.openaiModel : settings.claudeModel);
+export const aiKey = () => settings[`${settings.provider}Key`] || '';
+export const aiModel = () => settings[`${settings.provider}Model`] || '';
 export function serverHasKey() {
   const sk = state.health?.serverKeys || {};
-  return settings.provider === 'openai' ? !!sk.openai : !!sk.anthropic;
+  return false;
 }
 export const aiConfigured = () => !!(aiKey() || serverHasKey());
 
